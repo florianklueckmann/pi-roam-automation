@@ -179,9 +179,6 @@ function agentSchedule({ row, name, workspace }: Mine): AgentSchedule {
 		next: isDone(row.nextAt) ? null : new Date(row.nextAt).toISOString(),
 		last: row.lastAt === 0 ? null : new Date(row.lastAt).toISOString(),
 		runs: row.runs,
-		lastError:
-			row.lastError === "" || (row.lastErrorSession !== undefined && row.lastErrorSession !== sessionOf(workspace))
-				? null
-				: row.lastError,
+		lastError: row.lastError === "" ? null : row.lastError,
 	};
 }

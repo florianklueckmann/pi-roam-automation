@@ -58,9 +58,9 @@ while it is active or awaiting confirmation that it has stopped. Its one-hour de
 no successor starts until the worker confirms its work has stopped or the source session has been deleted. Pausing
 an automation prevents future scheduled occurrences; it is not a Stop for work already in progress.
 
-Results and error details from one session are not shown after an automation moves to another. Historical errors
-in the previous automations-table format have no reliable source-session provenance: their text is retained
-internally but hidden after migration until a new error is recorded with known provenance.
+Isolated reports are session-owned and hidden after an automation moves to another session. Their error details
+stay in `latestRun`, not the legacy timing/error fields. Those fields retain their existing main-mode and dispatch
+semantics; check the latest-run panel for an isolated execution's outcome. Existing main-mode errors are unchanged.
 
 See [Isolated execution](docs/isolated-runs.md) for the lifecycle, recovery and migration decisions.
 

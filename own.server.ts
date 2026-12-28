@@ -36,7 +36,6 @@ export const AutomationRow = obj({
 	lastAt: EpochMs,
 	runs: int(),
 	lastError: str(),
-	lastErrorSession: opt(SessionId),
 	madeAt: EpochMs,
 	execution: ExecutionMode,
 	latestRun: LatestRunOrNull,
@@ -58,7 +57,7 @@ const One = obj({ automation: AutomationId });
  * layer admits them.
  */
 export const AutomationStore = automationPlugin.local("store", {
-	version: 4,
+	version: 5,
 	params: {},
 	members: {
 		rows: queries(AutomationRow, { one: One }),

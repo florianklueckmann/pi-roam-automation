@@ -26,8 +26,8 @@ export type RunKind = { readonly kind: "slot"; readonly due: EpochMs } | { reado
 
 /** How a run went: sent, not sent (`error`: why), or its thing is no more. */
 export type RunOutcome =
-	| { readonly kind: "sent"; readonly session?: SessionId }
-	| { readonly kind: "failed"; readonly error: string; readonly session?: SessionId }
+	| { readonly kind: "sent" }
+	| { readonly kind: "failed"; readonly error: string }
 	| { readonly kind: "gone" };
 
 /** What a run needs of its store: the server's runtime (to act as the server) and where it writes how it went. */
@@ -51,6 +51,7 @@ export const ARCHIVED = "the session is archived";
 /** Why a run outside a session failed. */
 const NO_SESSION = "it is in no session, so there is no agent to wake: move it into one";
 
+const SENT: RunOutcome = { kind: "sent" };
 const GONE: RunOutcome = { kind: "gone" };
 
 /** Runs automation `row` once (`kind`) and writes how it went; never throws (a failure is the run's). */
@@ -79,34 +80,29 @@ function deliver(row: AutomationRow, kind: RunKind, deps: RunDeps, ctx: Ctx<PiRo
 		if (place === undefined) return { kind: "failed", error: ARCHIVED };
 		if ((await root.get(WorkspaceKindOf, { workspace: place })).kind.value !== SessionWorkspace.name)
 			return { kind: "failed", error: NO_SESSION };
-		const session = sessionOf(place);
-		try {
-			if (row.execution === "isolated") {
-				if (deps.isolated === undefined) throw new Error("Isolated execution is unavailable.");
-				await deps.isolated(
-					{
-						session: sessionOf(place),
-						name,
-						text: taskText(row, name).slice(0, SAID_MAX),
-						runKey: runKey(row, kind),
-					},
-					root,
-				);
-				return { kind: "sent", session };
-			}
-			await (await root.get(SessionControl, { session: sessionOf(place) })).send(
+		if (row.execution === "isolated") {
+			if (deps.isolated === undefined) throw new Error("Isolated execution is unavailable.");
+			await deps.isolated(
 				{
+					session: sessionOf(place),
+					name,
 					text: taskText(row, name).slice(0, SAID_MAX),
-					author: { kind: "plugin", plugin: automationPlugin.name, name: `Schedule: ${name}` },
-					requestId: runKey(row, kind),
-					whenBusy: "followUp",
+					runKey: runKey(row, kind),
 				},
 				root,
 			);
-			return { kind: "sent", session };
-		} catch (error) {
-			return { kind: "failed", error: messageOf(error), session };
+			return SENT;
 		}
+		await (await root.get(SessionControl, { session: sessionOf(place) })).send(
+			{
+				text: taskText(row, name).slice(0, SAID_MAX),
+				author: { kind: "plugin", plugin: automationPlugin.name, name: `Schedule: ${name}` },
+				requestId: runKey(row, kind),
+				whenBusy: "followUp",
+			},
+			root,
+		);
+		return SENT;
 	}, ctx);
 }
 

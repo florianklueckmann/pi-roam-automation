@@ -1,6 +1,5 @@
-// Regression for failure provenance after a move: starting B used to relabel A's still-retained lastError as B's.
-// Real server/store/thing and agent readers; the worker reports A failed and holds B running at its
-// public execution boundary. No sleep races a fast faux model. One server; no real provider or external network.
+// Isolated failure details belong only to the session-owned latestRun, never the legacy timing/error fields.
+// A real server/store/thing and agent readers see A fail, then B held running at the public worker boundary.
 import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,18 +18,21 @@ it("does not reveal a source session's private failure when an isolated occurren
 	try {
 		const workerCode = await readFile(new URL("isolated-privacy-worker.ts", import.meta.url), "utf8");
 		await writeFile(join(plugin, "worker.ts"), workerCode.replaceAll('"../', '"./'));
-		const serverPath = join(plugin, "server.ts");
-		let serverCode = await readFile(serverPath, "utf8");
-		// Opt-in mutation changes only the throwaway copy: the pre-fix readers used the latest run's provenance.
+		// Reintroduce the old duplicate error cache only in the throwaway plugin, never production source.
 		if (process.env.AUTOMATION_PRIVACY_MUTATION === "1") {
-			assert.ok(serverCode.includes("lastErrorSession"), "the mutation must reach the fixed timing reader");
-			serverCode = serverCode.replaceAll("lastErrorSession", "latestRunSession");
-			const agentPath = join(plugin, "agents.ts");
-			const agents = await readFile(agentPath, "utf8");
-			assert.ok(agents.includes("lastErrorSession"), "the mutation must reach the fixed agent reader");
-			await writeFile(agentPath, agents.replaceAll("lastErrorSession", "latestRunSession"));
+			const path = join(plugin, "store.ts");
+			const source = await readFile(path, "utf8");
+			const target = 'lastError: outcome.kind === "failed" ? outcome.error : "",';
+			assert.ok(source.includes(target), "mutation must reach the legacy error writer");
+			await writeFile(
+				path,
+				source.replace(
+					target,
+					'lastError: outcome.kind === "failed" ? outcome.error : (row.latestRun?.error ?? ""),',
+				),
+			);
 		}
-		await writeFile(serverPath, serverCode);
+
 		const t = await testServer({ plugins: [plugin] }, context);
 		world = { t, owner: await owner(t, context), pi: await piOf(t) };
 		const w = world;
@@ -46,7 +48,7 @@ it("does not reveal a source session's private failure when an isolated occurren
 		assert.equal(failed.status, "failed");
 		assert.equal(failed.error, marker);
 		await editing(w, schedule, (ref, ctx) => ref.change({ task: "Inspect the current repository status" }, ctx));
-		assert.equal((await timing(w, schedule, (value) => value.runs === 1, "A's stored failure")).lastError, marker);
+		assert.equal((await timing(w, schedule, (value) => value.runs === 1, "A's stored failure")).lastError, "");
 		const agent = <T>(
 			session: SessionId,
 			fn: (
@@ -58,7 +60,8 @@ it("does not reveal a source session's private failure when an isolated occurren
 			return ctx.get(AutomationAgents, {});
 		}
 		const sourceList = await agent(source, (ref, ctx) => ref.list({}, ctx));
-		assert.equal(sourceList.schedules[0]!.lastError, marker, "A may read its own failure");
+		assert.equal(sourceList.schedules[0]!.lastError, null, "no duplicate execution error in the legacy field");
+		assert.equal(sourceList.schedules[0]!.latestRun?.error, marker, "A may read its own execution failure");
 		await as(w, w.owner, async (ctx) => {
 			const to = withTicks(await ctx.get(Workspace, { workspace: placeOf(destination) }), "move")!;
 			await to.moveThing({ thing: schedule.automation, from: schedule.place }, ctx);
@@ -90,12 +93,8 @@ it("does not reveal a source session's private failure when an isolated occurren
 			destination,
 			"the real isolated-start transaction changed the latest run owner",
 		);
-		assert.equal(
-			stored[0]!.lastError,
-			marker,
-			"the old error still exists, so this tests provenance rather than deletion",
-		);
-		assert.equal(stored[0]!.lastErrorSession, source);
+		assert.equal(stored[0]!.lastError, "", "isolated failures never enter the legacy error cache");
+		assert.equal(stored[0]!.latestRun?.error, "", "B's pending result replaces the source-owned result");
 		const during = {
 			timing: await timing(w, moved, () => true, "B's pending timing"),
 			list: await agent(destination, (ref, ctx) => ref.list({}, ctx)),

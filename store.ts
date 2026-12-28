@@ -12,7 +12,6 @@
 // minutes at least), and once its slot ran its next run is `NO_RUN` (0, no time one is set to): done is "no next run",
 // kept out of the due queries by `nextAt > NO_RUN`.
 
-import { setTimeout as delay } from "node:timers/promises";
 import {
 	and,
 	bool,
@@ -21,38 +20,32 @@ import {
 	epochNow,
 	epochOf,
 	eq,
-	evolveTable,
 	type FacetHost,
 	gt,
 	inArray,
 	int,
 	invalid,
-	json,
 	lte,
-	opt,
 	type PiRoamPrincipal,
 	query,
 	reportError,
-	SessionId,
 	str,
-	ThingPlace,
 	ThingsList,
 	type Tx,
 	until,
 	untilAborted,
 	WorkspaceId,
-	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime, setRowFacts, ThingKinds, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
+import { setRowFacts, ThingKinds, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { AutomationId, AutomationKind, type AutomationSummary, LatestRunOrNull } from "./contract.ts";
-import { EXECUTION_TIMEOUT_MS, ExecutionInput, IsolatedExecution } from "./execution.ts";
+import { AutomationId, AutomationKind, type AutomationSummary } from "./contract.ts";
+import { executionRows, executionStore } from "./execution-store.ts";
 import { messages } from "./messages.ts";
 import { moveOldSchedules, OldSchedules, oldRowOf } from "./old-schedules.ts";
 import { type AutomationRow, AutomationStore } from "./own.server.ts";
 import { SCHEDULES_MAX } from "./own.ts";
 import { automationPlugin } from "./plugin.ts";
-import { type RunKind, type RunOutcome, runAutomation } from "./runs.ts";
+import type { RunKind, RunOutcome } from "./runs.ts";
 import { afterRun, isDone, NO_RUN, nextSlot, ONCE, ONCE_LEAD_MS, timingRefusal } from "./slots.ts";
 
 /**
@@ -80,43 +73,8 @@ export const RowsV1 = automationPlugin.table("automations", {
 	indexes: { by_due: ["stands", "paused", "nextAt"], by_making: ["stands", "madeIn"] },
 });
 
-/** Additive storage migration: all previously stored schedules keep main mode. */
-export const Rows = evolveTable(RowsV1, (t) =>
-	t
-		.add("execution", str<"main" | "isolated">({ default: "main" }))
-		.add("latestRun", opt(json(LatestRunOrNull, { version: 1 })))
-		.add("latestRunSession", opt(SessionId))
-		.add("lastErrorSession", opt(SessionId))
-		.rows((row) => ({
-			// Version 1 recorded no error provenance. madeIn is only the creation place: a later move makes it
-			// unsafe to infer the source. Keep historical text internally, but an empty sentinel matches no session.
-			lastErrorSession: row.lastError === "" ? undefined : ("" as SessionId),
-		})),
-);
-
-/** An occurrence is durable before dispatch; its destination and task snapshot never change on retries. */
-const Pending = automationPlugin.table("pending-executions", {
-	version: 1,
-	columns: {
-		automation: AutomationId,
-		session: SessionId,
-		kind: str<"slot" | "now">(),
-		at: EpochMs,
-		input: json(ExecutionInput, { version: 1 }),
-		stopped: bool(),
-		cancelled: bool(),
-	},
-	key: ["automation"],
-});
-type PendingRun = {
-	stopped: boolean;
-	cancelled: boolean;
-	automation: AutomationId;
-	session: SessionId;
-	kind: "slot" | "now";
-	at: EpochMs;
-	input: import("@earendil-works/pi-roam/v1").Static<typeof ExecutionInput>;
-};
+/** Execution fields and development-schema compatibility are owned by the isolated driver. */
+export const Rows = executionRows(RowsV1);
 
 /** How many of the earliest due automations the timer looks at: one more than may be running at once is enough. */
 const DUE_WINDOW = 50;
@@ -132,10 +90,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(AutomationStore, (_params, self) => {
 		const rows = self.table(Rows);
 		const old = self.table(OldSchedules);
-		const pending = self.table(Pending);
 		const things = self.get(Things, {});
 		const kinds = self.registry(ThingKinds);
-		const runtime = self.registry(ServerRuntime);
 		// Index `by_due`: standing, not paused and not done, the earliest first.
 		const due = self.query(
 			rows,
@@ -198,161 +154,11 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		const start = (row: AutomationRow, kind: RunKind, ctx: Ctx<PiRoamPrincipal>) => {
 			if (running.has(row.automation)) return;
 			running.add(row.automation);
-			void (async () => {
-				const saved = await self.tx((tx) => tx.get(pending, { automation: row.automation }), ctx);
-				if (saved !== undefined) {
-					await follow(saved, ctx);
-					await ran(row.automation, kindOf(saved), { kind: "sent" }, ctx);
-				} else
-					await runAutomation(
-						row,
-						kind,
-						{
-							runtime: runtime.value,
-							ran,
-							isolated: async (input, call) => {
-								const now = epochNow();
-								const saved: PendingRun = {
-									stopped: false,
-									cancelled: false,
-									automation: row.automation,
-									session: input.session,
-									kind: kind.kind,
-									at: kind.kind === "slot" ? kind.due : kind.at,
-									input: {
-										runKey: input.runKey,
-										text: input.text,
-										name: input.name,
-										startedAt: now,
-										deadline: epochOf(now + EXECUTION_TIMEOUT_MS),
-									},
-								};
-								await self.tx(async (tx) => {
-									const current = await tx.get(rows, { automation: row.automation });
-									if (current === undefined) throw new Error("The automation was removed before dispatch.");
-									tx.put(pending, saved);
-									tx.update(
-										rows,
-										{ automation: row.automation },
-										{
-											latestRunSession: input.session,
-											latestRun: {
-												runKey: input.runKey,
-												conversation: "",
-												status: "running",
-												startedAt: now,
-												finishedAt: epochOf(0),
-												result: "",
-												error: "",
-											},
-										},
-									);
-								}, call);
-								await follow(saved, call);
-							},
-						},
-						ctx,
-					);
-			})()
-				.catch((error) => {
-					if (ctx.abortSignal?.aborted !== true)
-						reportError(`automation: ${row.automation}'s isolated run`, error, ctx);
-				})
-				.finally(() => {
-					running.delete(row.automation);
-					// An attempt that ended (a reload) closed its timer: its successor arms its own.
-					if (ctx.abortSignal?.aborted !== true) arm(due.value.map(rowOf));
-				});
-		};
-
-		/** A report is not a stop acknowledgement. Pending survives every timeout until its child is stopped. */
-		const follow = async (saved: PendingRun, ctx: Ctx<PiRoamPrincipal>) => {
-			if (saved.stopped) return;
-			const source = saved.session as unknown as WorkspaceId;
-			const storeResult = async (
-				result: NonNullable<AutomationRow["latestRun"]>,
-				stopped: boolean,
-				provisional = false,
-			) => {
-				await self.tx(async (tx) => {
-					const row = await tx.get(rows, { automation: saved.automation });
-					const active = await tx.get(pending, { automation: saved.automation });
-					if (active?.input.runKey !== saved.input.runKey) return;
-					if (row !== undefined && (!provisional || row.latestRun?.status === "running")) {
-						// A delayed running snapshot cannot erase a deadline report. A confirmed terminal result can
-						// replace that provisional report, including an answer which settled before its deadline.
-						if (result.status !== "running" || row.latestRun?.status === "running")
-							tx.update(rows, { automation: saved.automation }, { latestRun: result });
-					}
-					if (stopped) tx.update(pending, { automation: saved.automation }, { stopped: true });
-				}, ctx);
-			};
-			const uncertain = async (status: "failed" | "cancelled", error: string, stopped: boolean) => {
-				const row = await self.tx((tx) => tx.get(rows, { automation: saved.automation }), ctx);
-				await storeResult(
-					{
-						runKey: saved.input.runKey,
-						conversation: row?.latestRun?.conversation ?? "",
-						status,
-						startedAt: saved.input.startedAt,
-						finishedAt: epochNow(),
-						result: "",
-						error,
-					},
-					stopped,
-					true,
-				);
-			};
-			const markCancelled = () =>
-				self.tx(async (tx) => {
-					const active = await tx.get(pending, { automation: saved.automation });
-					if (active?.input.runKey === saved.input.runKey)
-						tx.update(pending, { automation: saved.automation }, { cancelled: true });
-				}, ctx);
-			for (;;) {
-				if (ctx.abortSignal?.aborted) throw ctx.abortSignal.reason;
-				const expired = Date.now() >= saved.input.deadline;
-				try {
-					const [session] = await things.archivedOf({ workspaces: [source] }, ctx);
-					if (session === undefined) {
-						await uncertain("cancelled", "The source session was removed.", true);
-						return;
-					}
-					const current = await self.tx((tx) => tx.get(rows, { automation: saved.automation }), ctx);
-					const active = await self.tx((tx) => tx.get(pending, { automation: saved.automation }), ctx);
-					let cancel = active?.cancelled === true || expired || current === undefined;
-					if (cancel) await markCancelled();
-					const progress = await runtime.value.host.root(
-						async (root) => {
-							if (!cancel) {
-								const place = (await root.get(ThingPlace, { thing: saved.automation })).workspace.value;
-								if (place !== source) {
-									cancel = true;
-									await markCancelled();
-								}
-							}
-							return (await root.get(IsolatedExecution, { session: saved.session })).step(
-								{ input: saved.input, ...(cancel ? { cancel: true } : {}) },
-								root,
-							);
-						},
-						withAbortSignal(AbortSignal.timeout(10_000), ctx),
-					);
-					await storeResult(progress.run, progress.stopped);
-					if (progress.stopped && progress.run.status !== "running") return;
-				} catch (error) {
-					if (ctx.abortSignal?.aborted) throw error;
-					// An uncertain RPC never grants permission to start another occurrence. Cancellation intent and the
-					// gate are persisted before sending it, including while an archived worker cannot be reached.
-				}
-				if (expired)
-					await uncertain(
-						"failed",
-						"The isolated run exceeded its one-hour deadline; waiting for confirmation that its work has stopped.",
-						false,
-					);
-				await delay(expired ? 5000 : 1000, undefined, { signal: ctx.abortSignal });
-			}
+			void executions.run(row, kind, ctx).finally(() => {
+				running.delete(row.automation);
+				// An attempt that ended (a reload) closed its timer: its successor arms its own.
+				if (ctx.abortSignal?.aborted !== true) arm(due.value.map(rowOf));
+			});
 		};
 
 		/**
@@ -368,9 +174,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		): Promise<void> => {
 			await self.tx(async (tx) => {
 				const row = await tx.get(rows, { automation });
-				const isolated = await tx.get(pending, { automation });
-				if (isolated !== undefined && !isolated.stopped) return;
-				tx.delete(pending, { automation });
+				if (!(await executions.finish(tx, automation))) return;
 				if (row === undefined) return;
 				if (outcome.kind === "gone") {
 					tx.update(rows, { automation }, { stands: false });
@@ -383,14 +187,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					{ automation },
 					{
 						lastAt: at,
-						lastErrorSession: isolated?.session ?? outcome.session,
 						runs: row.runs + 1,
-						lastError:
-							outcome.kind === "failed"
-								? outcome.error
-								: isolated !== undefined
-									? (row.latestRun?.error ?? "")
-									: "",
+						lastError: outcome.kind === "failed" ? outcome.error : "",
 						...(moved ? { nextAt: epochOf(afterRun(kind.due, row.every, at)) } : {}),
 					},
 				);
@@ -398,21 +196,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			await publish(automation);
 		};
 
-		self.onLive(async (ctx) => {
-			const saved = await self.tx(async (tx) => {
-				const found: PendingRun[] = [];
-				for await (const row of tx.rows(pending, query(Pending))) found.push(row);
-				return found;
-			}, ctx);
-			for (const run of saved) {
-				const row = await self.tx((tx) => tx.get(rows, { automation: run.automation }), ctx);
-				if (row !== undefined) start(rowOf(row), kindOf(run), ctx);
-				else
-					void follow(run, ctx)
-						.then(() => self.tx((tx) => tx.delete(pending, { automation: run.automation }), ctx))
-						.catch(() => {});
-			}
-		});
+		const executions = executionStore(self, rows, ran);
+		self.onLive((ctx) => executions.recover(start, ctx));
 
 		// Its current rows first, then each change: an automation made, changed, paused or run moves the timer.
 		self.on(due, ({ value }) => arm(value.map(rowOf)));
@@ -521,7 +306,6 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							...kept,
 							automation,
 							origin: schedule,
-							...(kept.lastError === "" ? {} : { lastErrorSession: _session }),
 							execution: "main",
 							task: prompt,
 							stands: false,
@@ -646,7 +430,6 @@ function rowOf(row: Omit<AutomationRow, "latestRun"> & { latestRun?: AutomationR
 		execution,
 		latestRun,
 		latestRunSession,
-		lastErrorSession,
 	} = row;
 	return {
 		automation,
@@ -662,7 +445,6 @@ function rowOf(row: Omit<AutomationRow, "latestRun"> & { latestRun?: AutomationR
 		execution,
 		latestRun: latestRun ?? null,
 		...(latestRunSession === undefined ? {} : { latestRunSession }),
-		...(lastErrorSession === undefined ? {} : { lastErrorSession }),
 	};
 }
 
@@ -730,9 +512,4 @@ function done(automation: AutomationId, verb: "pause" | "resume") {
 			"its next run (`next`) or give it an interval (`every`); run runs it once now.",
 		{ message: messages.message("isDone") },
 	);
-}
-
-/** The original slot/manual identity, even after its schedule was edited. */
-function kindOf(run: PendingRun): RunKind {
-	return run.kind === "slot" ? { kind: "slot", due: run.at } : { kind: "now", at: run.at };
 }

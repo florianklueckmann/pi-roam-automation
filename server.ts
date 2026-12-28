@@ -41,19 +41,7 @@ export default defineFacet((host) => {
 						rows[0]?.latestRunSession === sessionOf(workspace) ? rows[0].latestRun : null,
 					),
 				task: () => self.derive([read], ([{ rows }]) => rows[0]?.task ?? ""),
-				timing: () =>
-					self.derive([read], ([{ rows }]) =>
-						rows[0] === undefined
-							? GONE
-							: timingOf({
-									...rows[0],
-									lastError:
-										rows[0].lastErrorSession !== undefined &&
-										rows[0].lastErrorSession !== sessionOf(workspace)
-											? ""
-											: rows[0].lastError,
-								}),
-					),
+				timing: () => self.derive([read], ([{ rows }]) => (rows[0] === undefined ? GONE : timingOf(rows[0]))),
 				wakes: () =>
 					self.derive(
 						[given, place],

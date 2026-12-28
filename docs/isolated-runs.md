@@ -17,7 +17,7 @@ session-local configuration.
 
 ## Lifecycle and ownership
 
-- `store.ts` persists a pending occurrence before dispatch: stable run key, source session, task snapshot, deadline
+- `execution-store.ts` persists a pending occurrence before dispatch: stable run key, source session, task snapshot, deadline
   and cancellation state. One automation has at most one active isolated occurrence; overlapping manual requests
   are ignored and missed recurring slots are coalesced rather than queued.
 - `execution-worker.ts` atomically creates the occurrence document, background supervisor and fresh conversation.
@@ -30,6 +30,11 @@ session-local configuration.
   still records accepted delivery, whereas isolated run timing advances after execution has stopped.
 - The driver then confirms child-stop and attempts registration archival. Archival is optional cleanup, not
   deletion of the conversation or its transcript.
+
+The scheduler in `store.ts` calls the driver's run/recovery hooks and checks its completion gate in the same
+transaction that advances the schedule. The driver receives the store's existing table handle; it does not open a
+second store or introduce a cross-store commit boundary. Timing, normal dispatch errors and main-mode delivery
+retain their existing behavior.
 
 The durable task definitions are installed independently of the automation-tools switch, so disabling those tools
 does not prevent already-pending work from recovering.
@@ -59,14 +64,18 @@ The kind and automations-table migrations are additive; existing schedules defau
 future occurrences only. Existing main-mode Discord delivery is unchanged. Isolated reports are saved in-app;
 there is no automatic Discord delivery, and `NO_REPLY` is retained as a quiet result.
 
-Result and error provenance are independent (`latestRunSession` and `lastErrorSession`). Starting a run in a new
-session must not relabel an earlier session's error. Public readers hide results and errors whose source differs
-from the automation's current session.
+Isolated results and errors live only in `latestRun`, guarded by `latestRunSession`. Public readers hide that report
+when its source differs from the automation's current session. Starting a destination run replaces that report
+atomically; there is no second copy of its error in the legacy `lastError` field to relabel accidentally.
 
-The previous automations-table schema cannot establish which session produced a historical error: `madeIn` is the
-creation place, not necessarily its later execution place. Migration preserves the error text internally and marks
-its provenance unknown, hiding it until a new error is recorded. The older schedules-row migration can use its
-authoritative session field instead. Task, timing and request identity are preserved.
+The legacy timing/error fields keep their existing main-mode and dispatch semantics, including historical errors.
+An isolated execution's success or failure is shown in its latest-run panel, not inferred from the scheduling status.
+This change does not add a new privacy policy for historical main-mode errors.
+
+A compatibility migration handles the previously installed development schema, which did copy execution errors
+into `lastError`. It clears source-tagged legacy error caches before dropping the obsolete `lastErrorSession` column;
+the session-owned latest report remains intact. Errors from upstream's version-1 table are preserved unchanged.
+Both upgrade paths retain task, timing and request identity. Pending occurrences keep their existing table and keys.
 
 ## Scope and tests
 
