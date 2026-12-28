@@ -3,7 +3,7 @@
 An automation wakes a session's agent on a timer, or once at a time. You ask the agent ("check my tweets every 13
 hours and tell me what's new", "remind me to call the dentist in 2 hours"), or make one yourself in the session with
 **+ New**. By default each run sends the task to the session's main conversation and the final answer is its report.
-This fork also supports isolated execution with fresh context per run (below).
+Choose isolated execution for self-contained tasks that should start without chat history.
 
 Each automation is a thing in its session, like a document: it has a name, you can open, rename, share, move and delete
 it, and the session's Things [list it](docs/5-things.png). The Pi's owners also see all of them in the coding app's rail, under
@@ -22,7 +22,7 @@ pi-roam plugin install https://github.com/badlogic/pi-roam-automation
 
 It has no runtime dependencies.
 
-## Fresh context per run (this fork)
+## Fresh context per run
 
 Choose **Execution → Fresh context each run** when making an automation or in its Settings.
 The agent tools accept `execution: "isolated"` on `schedule` and `change`:
@@ -36,46 +36,33 @@ await tools.badlogic__automation__tools__schedule({
 });
 ```
 
-Each occurrence runs in a **new, task-owned conversation** in the same session. It does not
-fork the main chat or reuse an earlier run's transcript. The session's model and location
-are captured when execution starts; the session's applicable instructions and permitted
-tools still apply. Main-only tools are unavailable. Write the task so it makes sense on
-its own; an instruction such as “check the repository we discussed above” is not enough.
+Each occurrence runs in a **new conversation** in the same session, without the main chat or an earlier run's
+transcript. The session's model and location are captured when execution starts; its applicable instructions and
+permitted tools still apply. Main-only tools are unavailable. Write the task so it makes sense on its own, rather
+than referring to something discussed in the main chat. There is no per-automation model override.
 
-The main conversation is neither reset nor sent a task/completion message. The automation's
-Settings show the **latest isolated run**, its status, timestamps, result and error. The
-agent tools return it as `latestRun`. The saved display text is limited to 50,000 characters;
-the full answer remains in the execution transcript. Displaying that result does not call
-another model. Completed execution registrations are normally archived (bounded, best-effort
-cleanup); their transcripts remain stored, but are not included in later runs. This is context isolation, not transcript deletion or a
-separate security sandbox. There is no full run-history browser or automatic retention
-cleanup in this version.
+The main conversation is neither reset nor sent a task/completion message. Settings show the **latest isolated
+run**: status, timestamps, result and error; the agent tools return it as `latestRun`. Displaying the result does not
+call another model. The saved display text is limited to 50,000 characters; the full answer remains in the execution
+transcript. Completed execution registrations are normally archived, with bounded, best-effort cleanup. Their
+transcripts remain stored but are not included in later runs. This is context isolation, not transcript deletion or
+a separate security sandbox; there is no full run-history browser or automatic retention cleanup.
 
-Existing schedules and calls that omit `execution` retain **Continue main chat**
-(`execution: "main"`). Mode changes affect future occurrences, not work already running.
-Isolated results are **not automatically posted to Discord**. Use main mode for existing
-Discord/report-to-main workflows. `NO_REPLY` is a quiet result, not a way to avoid the
+Existing schedules and calls that omit `execution` retain **Continue main chat** (`execution: "main"`). Mode changes
+affect future occurrences, not work already running. Isolated results are **not automatically posted to Discord**.
+Use main mode for existing Discord/report-to-main workflows. `NO_REPLY` is a quiet result, not a way to avoid the
 model call needed to perform the check.
 
-Isolated execution persists the occurrence and its conversation identity before submission,
-so a restart retries the same target rather than creating another execution. There is at
-most one active isolated occurrence per automation. Additional Run now requests are ignored
-while it is active or awaiting confirmation that it has stopped. The execution deadline is
-one hour: expiry requests cancellation, but no successor starts until the worker confirms
-the child has stopped (or its session has been deleted). Optional registration archival has
-a bounded grace period and cannot replace a saved successful result.
-Archiving a source session suspends its work according to Pi's lifecycle; restoring it
-resumes pending work, subject to that deadline. Pausing an automation prevents future
-scheduled occurrences; it is not a Stop for a run already in progress.
+An isolated occurrence keeps its identity across retries and restarts. Additional Run now requests are ignored
+while it is active or awaiting confirmation that it has stopped. Its one-hour deadline requests cancellation, but
+no successor starts until the worker confirms its work has stopped or the source session has been deleted. Pausing
+an automation prevents future scheduled occurrences; it is not a Stop for work already in progress.
 
-Results and error details from one session are not shown after an automation moves to
-another. For historical errors in the previous automations-table format, the original
-error-producing session cannot be established reliably: the text is retained internally
-but hidden after migration until a new error is recorded with known provenance.
+Results and error details from one session are not shown after an automation moves to another. Historical errors
+in the previous automations-table format have no reliable source-session provenance: their text is retained
+internally but hidden after migration until a new error is recorded with known provenance.
 
-The fork is https://github.com/florianklueckmann/pi-roam-automation. The development branch
-is `feat/isolated-scheduled-runs`; this feature is not part of the upstream installation
-instructions above until merged there.
+See [Isolated execution](docs/isolated-runs.md) for the lifecycle, recovery and migration decisions.
 
 ## How it works
 
@@ -125,8 +112,9 @@ instructions above until merged there.
 - **Timing:** one timer on the server, armed for the earliest due automation. Its slots are its next run plus whole
   intervals; a run late by several (Pi was down) runs once, and the next is the first slot after it. A resumed one
   doesn't catch up either; a one-off whose time passed while it was paused runs when resumed.
-- **Sessions archived or removed:** an archived session's runs are skipped (the automation says "the session is
-  archived"); a removed session's automations go with it.
+- **Sessions archived or removed:** new runs due in an archived session are skipped (the automation says "the session
+  is archived"). Pending isolated work is suspended and resumes on restore, subject to its deadline. A removed
+  session's automations go with it.
 - **The rail** (owners only, everyone else sees nothing): one line, **Automations** with the count, folded until you
   open it (kept per person on the device), below the sessions and above Archive (in a Pi Roam whose Archive is part of
   the tree, below it). Open: every automation of the Pi with its status, the next to run first, the paused and the done
@@ -143,8 +131,8 @@ Going back to 0.2.0 shows none of them: they are there again with this version.
 
 ## With Discord
 
-A schedule made in a Discord channel's session (`badlogic.discord`) reports to the channel: the Discord plugin posts
-the answer of every run whose input isn't only from people writing in Pi, and a schedule's input is the automation
+In main mode, a schedule made in a Discord channel's session (`badlogic.discord`) reports to the channel: the Discord
+plugin posts the answer of every run whose input isn't only from people writing in Pi, and a schedule's input is the automation
 plugin's. Ask for the schedule in the channel itself (or in the channel's session in Pi). To report to Discord from
 another session, the scheduled task can message the channel's session through agent to agent: that agent's answer is
 posted. A run with nothing worth reporting is told to answer with exactly `NO_REPLY`, which the Discord plugin never
@@ -152,7 +140,8 @@ posts: a check that finds nothing new stays quiet in the channel.
 
 ## Limits
 
-- An automation wakes its session's main conversation; a subagent (a Discord thread's) can't make one.
+- The automation tools are available only to the session's main agent, not subagents (including Discord threads).
+  Isolated runs do not receive main-only tools, including the automation tools.
 - The overview over all sessions is the owners'; other people see the automations of the sessions they are in.
 - Pi Roam 1.11 shows a thing's status on its own page only: a session's Things list the automations by name, without
   when they run. It also offers Automation under + New in places that are no session, where the form says where one
@@ -164,11 +153,13 @@ posts: a check that finds nothing new stays quiet in the channel.
 npm install --ignore-scripts
 npm run check
 npm test
+# Optional: run the same server tests one file at a time on resource-constrained machines.
+npm run test:serial
 npm run test:page
 # the README's screenshots, from a real server and page (a Chromium at CHROMIUM_BIN):
 CHROMIUM_BIN=<chromium> AUTOMATION_SHOTS=docs npm test
 ```
 
-The server test files run serially: each starts real Pi servers/workers, and parallel
-startup can make short timer tests unreliable on small machines. The screenshot test is
-optional and needs `CHROMIUM_BIN` and `AUTOMATION_SHOTS`; component tests do not need them.
+`npm test` uses Node's default test-file concurrency. `npm run test:serial` runs the same tests with
+`--test-concurrency=1`: real Pi server/worker startup can make short timer tests unreliable under load on small
+machines. The screenshot test is optional and needs `CHROMIUM_BIN` and `AUTOMATION_SHOTS`; component tests do not.

@@ -8,7 +8,6 @@
 - The latest isolated run's status, result and error in Settings and agent-tool responses; read-only rendering
   never starts a model. Durable occurrence identity supports retrying the same execution after a restart.
 
-
 - People make automations themselves: **+ New** in a session, then Automation (task, how often or once, first run).
 - An automation's page: its task, interval, next run and pause to change in place, its last run and failure, Run now.
   Editors of the session change it, Viewers see it.
