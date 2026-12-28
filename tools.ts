@@ -5,21 +5,26 @@
 import { agentTool, arr, described, nul, obj, opt, str } from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
-import { AutomationToolsKind, TASK_MAX } from "./contract.ts";
+import { AutomationToolsKind, ExecutionMode, TASK_MAX } from "./contract.ts";
 import { AgentSchedule, AutomationAgents, NAME_MAX, ScheduleId } from "./own.ts";
 
 /** The namespace's one line in every request's `codemode` section. */
 export const AUTOMATION_DESCRIPTION =
-	"Schedules: wake yourself in this session once at a time (reminders, follow-ups) or on a timer (every 15m to 365d) with a task; each run's final answer is its report.";
+	"Schedules: run a task once (reminders, follow-ups) or on a timer (every 15m to 365d), in main chat or with fresh isolated context; each final answer is its report.";
 
 /**
  * What every schedule tool needs, on demand (`api("badlogic__automation__tools")`): what a run is, and where its report
  * goes. Under code mode's 400 characters.
  */
 export const AUTOMATION_INSTRUCTIONS =
-	"A run sends the prompt to this session's main conversation; your final answer to it is the report (in a Discord " +
-	"channel's session, posted there). Write the prompt as a task for a later you. For a reminder or follow-up (\"in 2 " +
-	'hours", "tomorrow at 9") give `first` alone, no `every`: it runs once. Ids come from schedule\'s or list\'s answers.';
+	"Runs use main chat by default. Choose execution: isolated for fresh context each run, no main-chat messages; " +
+	"results stay on the automation (no automatic Discord delivery). Write a self-contained task. For a one-off " +
+	"reminder give `first` alone, no `every`. Ids come from schedule or list. Isolated runs inherit session model/settings; main-only tools are unavailable.";
+
+const Execution = described(
+	ExecutionMode,
+	'"main" (default): continue this chat. "isolated": fresh context per run, results on the automation only; write a self-contained task.',
+);
 
 const Every = described(
 	str({ min: 1, max: 20 }),
@@ -58,7 +63,7 @@ function scheduleTool() {
 			"`first` (else one interval from now). Without `every` it is a one-off: it runs once at `first` (then required, " +
 			'a minute to a year ahead): for reminders, follow-ups and waiting on others ("in 2 hours", "tomorrow at 9": ' +
 			"work the time out in the person's zone). At most 20 per session. Answers the schedule.",
-		parameters: obj({ name: Name, prompt: Prompt, every: opt(Every), first: opt(Time) }),
+		parameters: obj({ name: Name, prompt: Prompt, every: opt(Every), first: opt(Time), execution: opt(Execution) }),
 		structuredOutputSchema: AgentSchedule,
 		scope: "main",
 		execute: async (args, _api, context) =>
@@ -73,7 +78,7 @@ function listTool() {
 			"Lists this session's schedules, the oldest first: each its id, name, prompt, when it runs (`when`: " +
 			'"every 13h", "once at <time>", or "ran once at <time>" for a one-off that is done), its interval (null: a ' +
 			"one-off), whether paused or done, its next and last run (ISO times; next null: none, done; last null: never), " +
-			"how many runs it made and its last run's failure (null: none).",
+			"how many runs it made, its last failure, execution mode, and latest isolated run/result (null: none).",
 		parameters: obj({}),
 		structuredOutputSchema: obj({ schedules: arr(AgentSchedule) }),
 		replay: "safe",
@@ -90,7 +95,14 @@ function changeTool() {
 			"Changes a schedule of this session: only what is given. A new `every` without `next` moves the next run to " +
 			"one new interval from now, and makes a one-off repeat. `next` on a one-off moves its one run (a minute ahead " +
 			"at least); on one that is done it runs once more then. Answers the schedule.",
-		parameters: obj({ schedule: Schedule, name: opt(Name), prompt: opt(Prompt), every: opt(Every), next: opt(Time) }),
+		parameters: obj({
+			schedule: Schedule,
+			name: opt(Name),
+			prompt: opt(Prompt),
+			every: opt(Every),
+			next: opt(Time),
+			execution: opt(Execution),
+		}),
 		structuredOutputSchema: AgentSchedule,
 		scope: "main",
 		execute: async (args, _api, context) =>
@@ -132,7 +144,8 @@ function runTool() {
 		name: toolName("run"),
 		description:
 			"Runs a schedule of this session once now, its next run kept (a one-off that is done stays done): its task " +
-			"reaches you after your current turn. Answers the schedule.",
+			"reaches main after your current turn, or runs separately in isolated mode. Another request while an isolated " +
+			"run is active or stopping is ignored. Answers the schedule.",
 		parameters: OneSchedule,
 		structuredOutputSchema: AgentSchedule,
 		scope: "main",

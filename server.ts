@@ -2,7 +2,7 @@
 // agents' object their tools call (`agents.ts`), the Selection the owners' overview lists, and the tools kind's switches
 // (`serveToolSwitches`).
 
-import { callerKeyOf, defineFacet } from "@earendil-works/pi-roam/v1";
+import { callerKeyOf, defineFacet, sessionOf } from "@earendil-works/pi-roam/v1";
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { Gives, serveSelections, thingServer, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
@@ -27,6 +27,7 @@ export default defineFacet((host) => {
 	serveAgents(host);
 	serveSelections(host, [Automations]);
 	thingServer(host, AutomationKind, {
+		accepts: { 1: { methods: { change: { args: (args) => args } } } },
 		implement: ({ thing, workspace, caller, self }) => {
 			const store = self.get(AutomationStore, {});
 			const read = self.liveQuery(store.rows.one, { automation: thing }, { first: 1 });
@@ -34,8 +35,25 @@ export default defineFacet((host) => {
 			const given = self.get(Gives, { workspace, callerKey: callerKeyOf(caller) }).answers;
 			const place = self.get(WorkspaceKindOf, { workspace }).kind;
 			return {
+				execution: () => self.derive([read], ([{ rows }]) => rows[0]?.execution ?? "main"),
+				latestRun: () =>
+					self.derive([read], ([{ rows }]) =>
+						rows[0]?.latestRunSession === sessionOf(workspace) ? rows[0].latestRun : null,
+					),
 				task: () => self.derive([read], ([{ rows }]) => rows[0]?.task ?? ""),
-				timing: () => self.derive([read], ([{ rows }]) => (rows[0] === undefined ? GONE : timingOf(rows[0]))),
+				timing: () =>
+					self.derive([read], ([{ rows }]) =>
+						rows[0] === undefined
+							? GONE
+							: timingOf({
+									...rows[0],
+									lastError:
+										rows[0].lastErrorSession !== undefined &&
+										rows[0].lastErrorSession !== sessionOf(workspace)
+											? ""
+											: rows[0].lastError,
+								}),
+					),
 				wakes: () =>
 					self.derive(
 						[given, place],

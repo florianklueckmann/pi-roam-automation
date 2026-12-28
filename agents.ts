@@ -17,6 +17,7 @@ import {
 	idOf,
 	invalid,
 	type PiRoamPrincipal,
+	sessionOf,
 	ThingsList,
 	type TickName,
 	until,
@@ -37,7 +38,7 @@ const NO_WHEN = invalid(
 );
 
 /** A schedule of the calling session: its row and its thing's name. */
-type Mine = { readonly row: AutomationRow; readonly name: string };
+type Mine = { readonly row: AutomationRow; readonly name: string; readonly workspace: WorkspaceId };
 
 /** Serves `AutomationAgents` on `host`. */
 export function serveAgents(host: FacetHost<PiRoamPrincipal>): void {
@@ -55,7 +56,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>): void {
 				const names = new Map(rows.map((row) => [idOf(AutomationKind, row)!, row.name]));
 				const found = await store.ofThings({ automations: [...names.keys()] }, ctx);
 				return found
-					.map((row) => ({ row, name: names.get(row.automation)! }))
+					.map((row) => ({ row, name: names.get(row.automation)!, workspace }))
 					.sort((a, b) => a.row.madeAt - b.row.madeAt);
 			};
 
@@ -87,7 +88,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>): void {
 			};
 
 			return {
-				schedule: async ({ name, prompt, every, first }, ctx) => {
+				schedule: async ({ name, prompt, every, first, execution }, ctx) => {
 					const now = epochNow();
 					if (every === undefined && first === undefined) throw NO_WHEN;
 					const { thing } = await (await place("make", ctx)).makeThing(
@@ -96,6 +97,7 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>): void {
 							name,
 							input: {
 								task: prompt,
+								...(execution === undefined ? {} : { execution }),
 								every: every === undefined ? ONCE : minutesOf(every),
 								...(first === undefined ? {} : { first: timeOf(first, now) }),
 							},
@@ -105,8 +107,9 @@ export function serveAgents(host: FacetHost<PiRoamPrincipal>): void {
 					return agentSchedule(await one(thing, ctx));
 				},
 				list: async (_args, ctx) => ({ schedules: (await mine(ctx)).map(agentSchedule) }),
-				change: ({ schedule, name, prompt, every, next }, ctx) => {
+				change: ({ schedule, name, prompt, every, next, execution }, ctx) => {
 					const change = {
+						...(execution === undefined ? {} : { execution }),
 						...(prompt === undefined ? {} : { task: prompt }),
 						...(every === undefined ? {} : { every: minutesOf(every) }),
 						...(next === undefined ? {} : { next: timeOf(next, epochNow()) }),
@@ -162,11 +165,13 @@ function timeOf(text: string, now: number): EpochMs {
 }
 
 /** An automation as the agents see it (see `AgentSchedule`). */
-function agentSchedule({ row, name }: Mine): AgentSchedule {
+function agentSchedule({ row, name, workspace }: Mine): AgentSchedule {
 	return {
 		schedule: row.automation,
 		name,
 		prompt: row.task,
+		execution: row.execution,
+		latestRun: row.latestRunSession === sessionOf(workspace) ? row.latestRun : null,
 		when: whenText(row),
 		every: row.every === ONCE ? null : everyText(row.every),
 		paused: row.paused,
@@ -174,6 +179,9 @@ function agentSchedule({ row, name }: Mine): AgentSchedule {
 		next: isDone(row.nextAt) ? null : new Date(row.nextAt).toISOString(),
 		last: row.lastAt === 0 ? null : new Date(row.lastAt).toISOString(),
 		runs: row.runs,
-		lastError: row.lastError === "" ? null : row.lastError,
+		lastError:
+			row.lastError === "" || (row.lastErrorSession !== undefined && row.lastErrorSession !== sessionOf(workspace))
+				? null
+				: row.lastError,
 	};
 }

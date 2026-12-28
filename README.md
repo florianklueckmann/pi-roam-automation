@@ -2,8 +2,8 @@
 
 An automation wakes a session's agent on a timer, or once at a time. You ask the agent ("check my tweets every 13
 hours and tell me what's new", "remind me to call the dentist in 2 hours"), or make one yourself in the session with
-**+ New**. At each run the plugin sends the automation's task to the session's main conversation, and the agent's final
-answer is the run's report.
+**+ New**. By default each run sends the task to the session's main conversation and the final answer is its report.
+This fork also supports isolated execution with fresh context per run (below).
 
 Each automation is a thing in its session, like a document: it has a name, you can open, rename, share, move and delete
 it, and the session's Things [list it](docs/5-things.png). The Pi's owners also see all of them in the coding app's rail, under
@@ -21,6 +21,61 @@ pi-roam plugin install https://github.com/badlogic/pi-roam-automation
 ```
 
 It has no runtime dependencies.
+
+## Fresh context per run (this fork)
+
+Choose **Execution → Fresh context each run** when making an automation or in its Settings.
+The agent tools accept `execution: "isolated"` on `schedule` and `change`:
+
+```js
+await tools.badlogic__automation__tools__schedule({
+  name: "Repository maintenance notice",
+  prompt: "Check https://github.com/badlogic/pi-roam-automation for an official deprecation or discontinuation notice. Report the result and evidence URLs.",
+  every: "1d",
+  execution: "isolated",
+});
+```
+
+Each occurrence runs in a **new, task-owned conversation** in the same session. It does not
+fork the main chat or reuse an earlier run's transcript. The session's model and location
+are captured when execution starts; the session's applicable instructions and permitted
+tools still apply. Main-only tools are unavailable. Write the task so it makes sense on
+its own; an instruction such as “check the repository we discussed above” is not enough.
+
+The main conversation is neither reset nor sent a task/completion message. The automation's
+Settings show the **latest isolated run**, its status, timestamps, result and error. The
+agent tools return it as `latestRun`. The saved display text is limited to 50,000 characters;
+the full answer remains in the execution transcript. Displaying that result does not call
+another model. Completed execution registrations are normally archived (bounded, best-effort
+cleanup); their transcripts remain stored, but are not included in later runs. This is context isolation, not transcript deletion or a
+separate security sandbox. There is no full run-history browser or automatic retention
+cleanup in this version.
+
+Existing schedules and calls that omit `execution` retain **Continue main chat**
+(`execution: "main"`). Mode changes affect future occurrences, not work already running.
+Isolated results are **not automatically posted to Discord**. Use main mode for existing
+Discord/report-to-main workflows. `NO_REPLY` is a quiet result, not a way to avoid the
+model call needed to perform the check.
+
+Isolated execution persists the occurrence and its conversation identity before submission,
+so a restart retries the same target rather than creating another execution. There is at
+most one active isolated occurrence per automation. Additional Run now requests are ignored
+while it is active or awaiting confirmation that it has stopped. The execution deadline is
+one hour: expiry requests cancellation, but no successor starts until the worker confirms
+the child has stopped (or its session has been deleted). Optional registration archival has
+a bounded grace period and cannot replace a saved successful result.
+Archiving a source session suspends its work according to Pi's lifecycle; restoring it
+resumes pending work, subject to that deadline. Pausing an automation prevents future
+scheduled occurrences; it is not a Stop for a run already in progress.
+
+Results and error details from one session are not shown after an automation moves to
+another. For historical errors in the previous automations-table format, the original
+error-producing session cannot be established reliably: the text is retained internally
+but hidden after migration until a new error is recorded with known provenance.
+
+The fork is https://github.com/florianklueckmann/pi-roam-automation. The development branch
+is `feat/isolated-scheduled-runs`; this feature is not part of the upstream installation
+instructions above until merged there.
 
 ## How it works
 
@@ -46,7 +101,8 @@ It has no runtime dependencies.
   says so, and its runs fail until it is moved into one.
 - **Tools** (`badlogic__automation__tools__<verb>`, behind code mode, the main conversation's only): `schedule({ name,
   prompt, every?, first? })`, `list()`, `change({ schedule, name?, prompt?, every?, next? })`, `pause`, `resume`,
-  `run` (once now, its next run kept) and `remove` (`{ schedule }`). They act on the automations in the calling session
+  `run` (once now, its next run kept) and `remove` (`{ schedule }`). `schedule` and `change` also accept
+  `execution: "main" | "isolated"` (omitted on creation: `"main"`). They act on the automations in the calling session
   alone; another session's is refused as unknown. `schedule` is the thing's id. `every` is a whole number and `m`, `h`
   or `d` (`"90m"`, `"13h"`, `"1d"`), 15 minutes to 365 days; `first` and `next` are ISO date-times with a zone. At most
   20 automations a session. Each answer says when a schedule runs: `"every 13h"`, `"once at <time>"` or
@@ -59,7 +115,7 @@ It has no runtime dependencies.
   `next` runs it again then, with `every` it repeats from then on. Remove deletes it.
 - **Automation tools** (`badlogic.automation.tools`, a set of agent tools): one in Pi, one switch per tool, in a place's
   Settings under Agent tools. A closed place (Inherit things off) has none until somebody lets it in or makes one there.
-- **A run** sends, as the plugin (author `Schedule: <name>`), to the session's main conversation of the moment (a
+- **A main-mode run** sends, as the plugin (author `Schedule: <name>`), to the session's main conversation of the moment (a
   handoff's new one too): the schedule's name, interval and run number (a one-off: "one-off task") and previous run,
   then its task. It waits behind a run under way (`followUp`). Its request id is the schedule's and the slot's, so a run
   sent again after a restart is placed once.
@@ -112,3 +168,7 @@ npm run test:page
 # the README's screenshots, from a real server and page (a Chromium at CHROMIUM_BIN):
 CHROMIUM_BIN=<chromium> AUTOMATION_SHOTS=docs npm test
 ```
+
+The server test files run serially: each starts real Pi servers/workers, and parallel
+startup can make short timer tests unreliable on small machines. The screenshot test is
+optional and needs `CHROMIUM_BIN` and `AUTOMATION_SHOTS`; component tests do not need them.

@@ -14,7 +14,8 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
 import { TaskField } from "./automation-settings.tsx";
-import type { AutomationKind } from "./contract.ts";
+import type { AutomationKind, ExecutionMode } from "./contract.ts";
+import { ExecutionRow } from "./execution.tsx";
 import { messages } from "./messages.ts";
 import { ONCE } from "./slots.ts";
 import { EveryRow, TimeRow } from "./when.tsx";
@@ -34,6 +35,7 @@ export function AutomationMake({ workspace, prefill, onState }: MakeProps<InputO
 	const place = useWorkspace(workspace, INFO);
 	const kind = place.kind === "ready" ? place.held.data.info.kind : undefined;
 	const [task, setTask] = useState(prefill?.task ?? "");
+	const [execution, setExecution] = useState<ExecutionMode>(prefill?.execution ?? "main");
 	const [every, setEvery] = useState(prefill?.every ?? DAILY);
 	const [first, setFirst] = useState<number>(() => prefill?.first ?? nextHour(Date.now()));
 	useMakeState(onState, () => {
@@ -41,17 +43,19 @@ export function AutomationMake({ workspace, prefill, onState }: MakeProps<InputO
 		if (kind !== SessionWorkspace.name) return { kind: "missing", line: t("notASession") };
 		const name = nameOf(task);
 		if (name === "") return { kind: "missing", line: t("taskMissing") };
-		return { kind: "ready", input: { task, every, first: epochOf(first) }, name };
-	}, [kind, task, every, first, t]);
+		return { kind: "ready", input: { task, every, execution, first: epochOf(first) }, name };
+	}, [kind, task, every, execution, first, t]);
 	if (kind !== undefined && kind !== SessionWorkspace.name)
 		return <RowNote data={{ "data-automation-no-session": "" }}>{t("notASession")}</RowNote>;
 	return (
 		<Stack align="stretch" data-automation-make="" gap="small">
 			<TaskField label="shown" onChange={setTask} value={task} />
 			<RowList>
+				<ExecutionRow execution={execution} onPick={setExecution} t={t} />
 				<EveryRow every={every} onPick={setEvery} t={t} />
 				<TimeRow at={first} label={every === ONCE ? t("runsAt") : t("firstRun")} onChange={setFirst} />
 			</RowList>
+			{execution === "isolated" ? <RowNote>{t("executionHint")}</RowNote> : null}
 		</Stack>
 	);
 }
