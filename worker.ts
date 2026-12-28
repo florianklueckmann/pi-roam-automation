@@ -6,9 +6,11 @@
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { switchedTools, switchesTools } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AUTOMATION_SWITCHES, AutomationToolsKind } from "./contract.ts";
+import { serveExecutions } from "./execution-worker.ts";
 import { AUTOMATION_DESCRIPTION, AUTOMATION_INSTRUCTIONS, automationTools } from "./tools.ts";
 
-export default defineFacet((_host, self) => {
+export default defineFacet((host, self) => {
+	serveExecutions(host);
 	switchedTools(self, AutomationToolsKind, automationTools());
 	switchesTools(self, AutomationToolsKind, {
 		description: AUTOMATION_DESCRIPTION,

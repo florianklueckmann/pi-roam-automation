@@ -20,7 +20,7 @@ import { type MakeState, useThing } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { AutomationMake } from "../automation-make.tsx";
 import { AutomationSettings, AutomationStatus, SETTINGS_READ, STATUS_READ } from "../automation-settings.tsx";
-import { AutomationKind, type Timing } from "../contract.ts";
+import { AutomationKind, type ExecutionMode, type LatestRun, type Timing } from "../contract.ts";
 import { messages } from "../messages.ts";
 
 const pi = ids.workspace("pi");
@@ -69,7 +69,12 @@ afterEach(async () => {
 type Called = [method: string, args: unknown][];
 
 /** A page with a session holding the automation "News" of `timing`, given `ticks`; its calls go to `called`. */
-async function opened(timing: Timing, ticks: string[], called: Called = []): Promise<PageStandIns> {
+async function opened(
+	timing: Timing,
+	ticks: string[],
+	called: Called = [],
+	options: { execution?: ExecutionMode; latestRun?: LatestRun } = {},
+): Promise<PageStandIns> {
 	page = await pageStandIns(
 		{
 			builtIns: ["things"],
@@ -101,6 +106,8 @@ async function opened(timing: Timing, ticks: string[], called: Called = []): Pro
 					task: () => constant("Check the news"),
 					timing: () => constant(timing),
 					wakes: () => constant(true),
+					execution: () => constant(options.execution ?? "main"),
+					latestRun: () => constant(options.latestRun ?? null),
 					change: (args, ctx) => answer("change", args, ctx),
 					pause: (args, ctx) => answer("pause", args, ctx),
 					resume: (args, ctx) => answer("resume", args, ctx),
@@ -164,6 +171,59 @@ describe("an automation's Settings part", () => {
 	});
 });
 
+describe("isolated execution", () => {
+	it("changes execution mode without changing the task or timing", async () => {
+		const called: Called = [];
+		const on = await opened(TIMING, ["read", "edit"], called);
+		on.render(<Part />);
+		await on.user.click(await drawn("[data-automation-execution]"));
+		await on.user.click(await drawn('[data-pick-option="isolated"]'));
+		await waitFor(() => assert.deepEqual(called, [["change", { execution: "isolated" }]]));
+	});
+
+	it("shows the saved result as text to a Viewer without invoking a method", async () => {
+		const called: Called = [];
+		const on = await opened(TIMING, ["read"], called, {
+			execution: "isolated",
+			latestRun: {
+				runKey: "one",
+				conversation: "123",
+				status: "succeeded",
+				startedAt: epochOf(Date.now() - 1000),
+				finishedAt: epochOf(Date.now()),
+				result: "<script>doNotExecute()</script> Repository is active.",
+				error: "",
+			},
+		});
+		on.render(<Part />);
+		assert.match((await drawn("[data-automation-result-status]")).textContent, /Succeeded/);
+		const result = await drawn("[data-automation-result]");
+		assert.match(result.textContent, /<script>doNotExecute/);
+		assert.equal(result.querySelector("script"), null);
+		assert.match((await drawn("[data-automation-execution]")).textContent, /Fresh context/);
+		assert.deepEqual(called, []);
+	});
+
+	it("shows quiet completion and execution failures explicitly", async () => {
+		const on = await opened(TIMING, ["read"], [], {
+			execution: "isolated",
+			latestRun: {
+				runKey: "two",
+				conversation: "124",
+				status: "failed",
+				startedAt: epochOf(Date.now() - 1000),
+				finishedAt: epochOf(Date.now()),
+				result: "NO_REPLY",
+				error: "Model unavailable",
+			},
+		});
+		on.render(<Part />);
+		assert.match((await drawn("[data-automation-result-status]")).textContent, /Failed/);
+		assert.match((await drawn("[data-automation-result]")).textContent, /Completed without a report/);
+		assert.equal((await drawn("[data-automation-result-error]")).textContent, "Model unavailable");
+	});
+});
+
 describe("an automation's status", () => {
 	for (const [words, timing] of [
 		["in 3h", TIMING],
@@ -194,6 +254,13 @@ describe("an automation's make form", () => {
 		assert.ok(daily.kind === "ready");
 		assert.equal(daily.name, "Read the news and tell me what is new…");
 		assert.equal(daily.input.every, 24 * 60);
+		assert.equal(daily.input.execution, "main");
+		await on.user.click(await drawn("[data-automation-execution]"));
+		await on.user.click(await drawn('[data-pick-option="isolated"]'));
+		await waitFor(() => {
+			const state = states.at(-1);
+			assert.ok(state?.kind === "ready" && state.input.execution === "isolated");
+		});
 		assert.ok(daily.input.first! > Date.now() && daily.input.first! % (15 * 60_000) === 0);
 		await on.user.click(await drawn("[data-automation-every]"));
 		await on.user.click(await drawn('[data-pick-option="0"]'));

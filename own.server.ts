@@ -11,11 +11,12 @@ import {
 	obj,
 	opt,
 	queries,
+	SessionId,
 	type Static,
 	str,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { AutomationId } from "./contract.ts";
+import { AutomationId, ExecutionMode, LatestRunOrNull } from "./contract.ts";
 import { automationPlugin } from "./plugin.ts";
 
 /**
@@ -36,6 +37,9 @@ export const AutomationRow = obj({
 	runs: int(),
 	lastError: str(),
 	madeAt: EpochMs,
+	execution: ExecutionMode,
+	latestRun: LatestRunOrNull,
+	latestRunSession: opt(SessionId),
 });
 
 /** An automation as the store keeps it (see `AutomationRow`). */
@@ -53,18 +57,34 @@ const One = obj({ automation: AutomationId });
  * layer admits them.
  */
 export const AutomationStore = automationPlugin.local("store", {
-	version: 3,
+	version: 5,
 	params: {},
 	members: {
 		rows: queries(AutomationRow, { one: One }),
 		ofThings: method(obj({ automations: arr(AutomationId) }), arr(AutomationRow)),
 		prepare: method(
-			obj({ automation: AutomationId, workspace: WorkspaceId, task: str(), every: int(), first: opt(EpochMs) }),
+			obj({
+				automation: AutomationId,
+				workspace: WorkspaceId,
+				task: str(),
+				every: int(),
+				first: opt(EpochMs),
+				execution: opt(ExecutionMode),
+			}),
 			nul(),
 		),
 		stands: method(One, nul()),
 		clear: method(One, nul()),
-		change: method(obj({ automation: AutomationId, task: opt(str()), every: opt(int()), next: opt(EpochMs) }), nul()),
+		change: method(
+			obj({
+				automation: AutomationId,
+				task: opt(str()),
+				every: opt(int()),
+				next: opt(EpochMs),
+				execution: opt(ExecutionMode),
+			}),
+			nul(),
+		),
 		pause: method(One, nul()),
 		resume: method(One, nul()),
 		run: method(One, nul()),

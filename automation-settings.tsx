@@ -23,6 +23,7 @@ import {
 import { useState } from "react";
 import styles from "./automation.module.css";
 import { type AutomationKind, type AutomationSummary, TASK_MAX, type Timing } from "./contract.ts";
+import { ExecutionRow, LatestResult } from "./execution.tsx";
 import { messages } from "./messages.ts";
 import { ONCE } from "./slots.ts";
 import { EveryRow, everyWords, statusText, TimeRow, timeText, useMinuteClock } from "./when.tsx";
@@ -31,7 +32,7 @@ import { EveryRow, everyWords, statusText, TimeRow, timeText, useMinuteClock } f
 export const STATUS_READ = ["timing"] as const;
 
 /** What the Settings part reads. */
-export const SETTINGS_READ = ["task", "timing", "wakes"] as const;
+export const SETTINGS_READ = ["task", "timing", "wakes", "execution", "latestRun"] as const;
 
 /** An automation as Edit gives it. */
 type Edit = Access<typeof AutomationKind.contract, "edit">;
@@ -67,7 +68,7 @@ export function AutomationSettings({
 	readOnly,
 }: ThingSettingsProps<typeof AutomationKind, typeof SETTINGS_READ>) {
 	const { t } = useMessages(messages);
-	const { task, timing, wakes } = held.data;
+	const { task, timing, wakes, execution, latestRun } = held.data;
 	const edit = readOnly ? undefined : held.can.edit;
 	const action = useAction(edit);
 	const sheet = useSheet();
@@ -77,6 +78,16 @@ export function AutomationSettings({
 		<Stack align="stretch" data-automation-settings="" gap="small">
 			{wakes ? null : <RowNote data={{ "data-automation-no-session": "" }}>{t("noSession")}</RowNote>}
 			<RowList>
+				<ExecutionRow
+					execution={execution}
+					{...(edit === undefined
+						? {}
+						: {
+								onPick: (execution: "main" | "isolated") =>
+									action.run((ctx) => edit.change({ execution }, ctx)),
+							})}
+					t={t}
+				/>
 				<TextRow
 					data={{ "data-automation-task": "" }}
 					empty=""
@@ -123,6 +134,8 @@ export function AutomationSettings({
 					/>
 				)}
 			</RowList>
+			{execution === "isolated" ? <RowNote>{t("executionHint")}</RowNote> : null}
+			{latestRun === null ? null : <LatestResult run={latestRun} t={t} />}
 			<ErrorLine text={action.error} />
 			{lastError === "" ? null : (
 				<Notice.Root data-automation-last-error="" live={false} semantic="negative">

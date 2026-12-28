@@ -36,15 +36,16 @@ import {
 	untilAborted,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime, setRowFacts, ThingKinds, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
+import { setRowFacts, ThingKinds, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { AutomationId, AutomationKind, type AutomationSummary } from "./contract.ts";
+import { executionRows, executionStore } from "./execution-store.ts";
 import { messages } from "./messages.ts";
 import { moveOldSchedules, OldSchedules, oldRowOf } from "./old-schedules.ts";
 import { type AutomationRow, AutomationStore } from "./own.server.ts";
 import { SCHEDULES_MAX } from "./own.ts";
 import { automationPlugin } from "./plugin.ts";
-import { type RunKind, type RunOutcome, runAutomation } from "./runs.ts";
+import type { RunKind, RunOutcome } from "./runs.ts";
 import { afterRun, isDone, NO_RUN, nextSlot, ONCE, ONCE_LEAD_MS, timingRefusal } from "./slots.ts";
 
 /**
@@ -52,7 +53,7 @@ import { afterRun, isDone, NO_RUN, nextSlot, ONCE, ONCE_LEAD_MS, timingRefusal }
  * commit that makes it) and the workspace it was made in (`madeIn`: what the makes under way there count by, never
  * where it lives now).
  */
-const Rows = automationPlugin.table("automations", {
+export const RowsV1 = automationPlugin.table("automations", {
 	version: 1,
 	columns: {
 		automation: AutomationId,
@@ -72,6 +73,9 @@ const Rows = automationPlugin.table("automations", {
 	indexes: { by_due: ["stands", "paused", "nextAt"], by_making: ["stands", "madeIn"] },
 });
 
+/** Execution fields and development-schema compatibility are owned by the isolated driver. */
+export const Rows = executionRows(RowsV1);
+
 /** How many of the earliest due automations the timer looks at: one more than may be running at once is enough. */
 const DUE_WINDOW = 50;
 
@@ -88,7 +92,6 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		const old = self.table(OldSchedules);
 		const things = self.get(Things, {});
 		const kinds = self.registry(ThingKinds);
-		const runtime = self.registry(ServerRuntime);
 		// Index `by_due`: standing, not paused and not done, the earliest first.
 		const due = self.query(
 			rows,
@@ -143,18 +146,18 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					),
 				ctx,
 			);
-			for (const row of page.items) start(row, { kind: "slot", due: row.nextAt }, ctx);
-			arm(due.value);
+			for (const row of page.items) start(rowOf(row), { kind: "slot", due: row.nextAt }, ctx);
+			arm(due.value.map(rowOf));
 		};
 
 		/** Runs `row` once (`kind`), unless it runs now; the timer is armed again when it ends. */
 		const start = (row: AutomationRow, kind: RunKind, ctx: Ctx<PiRoamPrincipal>) => {
 			if (running.has(row.automation)) return;
 			running.add(row.automation);
-			void runAutomation(row, kind, { runtime: runtime.value, ran }, ctx).finally(() => {
+			void executions.run(row, kind, ctx).finally(() => {
 				running.delete(row.automation);
 				// An attempt that ended (a reload) closed its timer: its successor arms its own.
-				if (ctx.abortSignal?.aborted !== true) arm(due.value);
+				if (ctx.abortSignal?.aborted !== true) arm(due.value.map(rowOf));
 			});
 		};
 
@@ -171,6 +174,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		): Promise<void> => {
 			await self.tx(async (tx) => {
 				const row = await tx.get(rows, { automation });
+				if (!(await executions.finish(tx, automation))) return;
 				if (row === undefined) return;
 				if (outcome.kind === "gone") {
 					tx.update(rows, { automation }, { stands: false });
@@ -192,8 +196,11 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			await publish(automation);
 		};
 
+		const executions = executionStore(self, rows, ran);
+		self.onLive((ctx) => executions.recover(start, ctx));
+
 		// Its current rows first, then each change: an automation made, changed, paused or run moves the timer.
-		self.on(due, ({ value }) => arm(value));
+		self.on(due, ({ value }) => arm(value.map(rowOf)));
 
 		/** The summaries' line: one publication at a time, each of the row as committed, so the last one is the newest. */
 		let publishing: Promise<void> = Promise.resolve();
@@ -205,7 +212,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				try {
 					const row = await self.tx((tx) => tx.get(rows, { automation }), ctx);
 					if (row === undefined || !row.stands) return;
-					await setRowFacts(things, AutomationKind, { row: automation, summary: summaryOf(row) }, ctx);
+					await setRowFacts(things, AutomationKind, { row: automation, summary: summaryOf(rowOf(row)) }, ctx);
 				} catch (error) {
 					// A stop or a delete meanwhile: the next start publishes it, or it is gone.
 					if (ctx.abortSignal?.aborted === true || (await gone(automation, ctx))) return;
@@ -229,7 +236,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					rows,
 					query(Rows).where((row) => eq(row.stands, true)),
 				))
-					found.push(row);
+					found.push(rowOf(row));
 				return found;
 			}, ctx);
 			const facts = await things.factsOf({ rows: standing.map(({ automation }) => automation) }, ctx);
@@ -238,7 +245,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			for (const row of standing) {
 				const summary = shown.get(row.automation);
 				// One in an archived session has no facts to compare: published again.
-				if (summary == null || !sameSummary(summary, summaryOf(row))) await publish(row.automation);
+				if (summary == null || !sameSummary(summary, summaryOf(rowOf(row)))) await publish(row.automation);
 			}
 		});
 		self.onLive(async (ctx) => {
@@ -265,7 +272,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		): Promise<null> => {
 			await self.tx(async (tx) => {
 				const row = await tx.get(rows, { automation });
-				if (row !== undefined) tx.update(rows, { automation }, fields(row, epochNow()));
+				if (row !== undefined) tx.update(rows, { automation }, fields(rowOf(row), epochNow()));
 			}, ctx);
 			await publish(automation);
 			return null;
@@ -287,7 +294,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						found.push(rowOf(row));
 					return found;
 				}, ctx),
-			prepare: async ({ automation, workspace, task, every, first }, ctx) => {
+			prepare: async ({ automation, workspace, task, every, first, execution }, ctx) => {
 				if ((await ctx.get(WorkspaceKindOf, { workspace })).kind.value !== SessionWorkspace.name)
 					throw NOT_A_SESSION;
 				const pi = await things.pi({}, ctx);
@@ -299,6 +306,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							...kept,
 							automation,
 							origin: schedule,
+							execution: "main",
 							task: prompt,
 							stands: false,
 							madeIn: workspace,
@@ -311,6 +319,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					tx.put(rows, {
 						automation,
 						origin: automation,
+						execution: execution ?? "main",
 						task,
 						every,
 						paused: false,
@@ -341,7 +350,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					tx.delete(rows, { automation });
 					return null;
 				}, ctx),
-			change: ({ automation, task, every, next }, ctx) =>
+			change: ({ automation, task, every, next, execution }, ctx) =>
 				update(
 					automation,
 					(row, now) => {
@@ -351,6 +360,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							refuseTiming(interval, next ?? (every === ONCE ? row.nextAt : undefined), now, next === undefined);
 						return {
 							...(task === undefined ? {} : { task }),
+							...(execution === undefined ? {} : { execution }),
 							...(every === undefined ? {} : { every }),
 							...(next !== undefined
 								? { nextAt: next }
@@ -388,7 +398,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			run: async ({ automation }, ctx) => {
 				const row = await self.tx((tx) => tx.get(rows, { automation }), ctx);
 				// Not waited for: the agents asking run in the session it wakes, and their run must not wait on its next.
-				if (row !== undefined) start(row, { kind: "now", at: epochNow() }, await live);
+				if (row !== undefined) start(rowOf(row), { kind: "now", at: epochNow() }, await live);
 				return null;
 			},
 		};
@@ -405,9 +415,37 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 }
 
 /** A stored row as the store's readers get it: without its make's own fields. */
-function rowOf(row: AutomationRow): AutomationRow {
-	const { automation, origin, task, every, paused, nextAt, lastAt, runs, lastError, madeAt } = row;
-	return { automation, origin, task, every, paused, nextAt, lastAt, runs, lastError, madeAt };
+function rowOf(row: Omit<AutomationRow, "latestRun"> & { latestRun?: AutomationRow["latestRun"] }): AutomationRow {
+	const {
+		automation,
+		origin,
+		task,
+		every,
+		paused,
+		nextAt,
+		lastAt,
+		runs,
+		lastError,
+		madeAt,
+		execution,
+		latestRun,
+		latestRunSession,
+	} = row;
+	return {
+		automation,
+		origin,
+		task,
+		every,
+		paused,
+		nextAt,
+		lastAt,
+		runs,
+		lastError,
+		madeAt,
+		execution,
+		latestRun: latestRun ?? null,
+		...(latestRunSession === undefined ? {} : { latestRunSession }),
+	};
 }
 
 /** What lists show of `row`. */

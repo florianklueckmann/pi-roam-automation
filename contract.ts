@@ -19,6 +19,7 @@ import {
 	opt,
 	type Static,
 	str,
+	union,
 	viewer,
 } from "@earendil-works/pi-roam/v1";
 import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
@@ -78,7 +79,7 @@ export type AutomationSummary = Static<typeof AutomationSummary.schema>;
  * to wake). Read shows it; Edit (an Editor, the session's own agents among them) changes it, pauses and resumes it and
  * runs it once now. Made in a session only (its `making` refuses any other place).
  */
-export const AutomationKind = automationPlugin.thing("schedule", {
+const AutomationKindV1 = automationPlugin.thing("schedule", {
 	version: 1,
 	make: { atLeast: editor },
 	state: { task: str(), timing: Timing, wakes: bool() },
@@ -107,6 +108,34 @@ export const AutomationKind = automationPlugin.thing("schedule", {
 	input: obj({ task: Task, every: Every, first: opt(EpochMs) }),
 	summary: AutomationSummary,
 });
+
+/** How each occurrence is dispatched. Existing schedules remain in main. */
+export const ExecutionMode = oneOf("main", "isolated");
+export type ExecutionMode = Static<typeof ExecutionMode>;
+
+/** The latest isolated execution, not a notification to the main conversation. */
+export const LatestRun = obj({
+	runKey: str(),
+	conversation: str(),
+	status: oneOf("running", "succeeded", "failed", "cancelled"),
+	startedAt: EpochMs,
+	finishedAt: EpochMs,
+	result: str(),
+	error: str(),
+});
+export type LatestRun = Static<typeof LatestRun>;
+export const LatestRunOrNull = union([LatestRun, nul()]);
+
+/** Version 2 is additive; pending version-1 makes still have valid input. */
+export const AutomationKind = AutomationKindV1.evolve(
+	(e) =>
+		e
+			.addState("execution", ExecutionMode)
+			.addState("latestRun", LatestRunOrNull)
+			.args("change", obj({ task: opt(Task), every: opt(Every), next: opt(EpochMs), execution: opt(ExecutionMode) }))
+			.changeTick("read", { gives: ["task", "timing", "wakes", "execution", "latestRun"] }),
+	{ input: obj({ task: Task, every: Every, first: opt(EpochMs), execution: opt(ExecutionMode) }) },
+);
 
 /** An automation's id: a thing of `AutomationKind`. */
 export type AutomationId = IdOf<typeof AutomationKind>;

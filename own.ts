@@ -15,7 +15,7 @@ import {
 	str,
 	union,
 } from "@earendil-works/pi-roam/v1";
-import { TASK_MAX } from "./contract.ts";
+import { ExecutionMode, LatestRunOrNull, TASK_MAX } from "./contract.ts";
 import { automationPlugin } from "./plugin.ts";
 
 /** The longest name the tools give a schedule. */
@@ -39,6 +39,8 @@ export const AgentSchedule = obj({
 	schedule: ScheduleId,
 	name: str(),
 	prompt: str(),
+	execution: ExecutionMode,
+	latestRun: LatestRunOrNull,
 	when: str(),
 	every: union([str(), nul()]),
 	paused: bool(),
@@ -75,13 +77,22 @@ const OneSchedule = obj({ schedule: ScheduleId });
  * unknown.
  */
 export const AutomationAgents = automationPlugin.remote("agents", {
-	version: 2,
+	version: 3,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({ session: SessionId }),
 	state: {},
 	methods: {
-		schedule: method(obj({ name: Name, prompt: Prompt, every: opt(EveryText), first: opt(TimeText) }), AgentSchedule),
+		schedule: method(
+			obj({
+				name: Name,
+				prompt: Prompt,
+				every: opt(EveryText),
+				first: opt(TimeText),
+				execution: opt(ExecutionMode),
+			}),
+			AgentSchedule,
+		),
 		list: method(obj({}), obj({ schedules: arr(AgentSchedule) })),
 		change: method(
 			obj({
@@ -90,6 +101,7 @@ export const AutomationAgents = automationPlugin.remote("agents", {
 				prompt: opt(Prompt),
 				every: opt(EveryText),
 				next: opt(TimeText),
+				execution: opt(ExecutionMode),
 			}),
 			AgentSchedule,
 		),
